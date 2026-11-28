@@ -1,325 +1,370 @@
-const statusLed = document.getElementById("statusLed");
-const stateLabel = document.getElementById("stateLabel");
-const formatHint = document.getElementById("formatHint");
-const timerEl = document.getElementById("timer");
-const meterCanvas = document.getElementById("meterCanvas");
-const meterCtx = meterCanvas.getContext("2d");
-const memoNameInput = document.getElementById("memoNameInput");
-const bitrateSelect = document.getElementById("bitrateSelect");
-const recordBtn = document.getElementById("recordBtn");
-const recordBtnLabel = document.getElementById("recordBtnLabel");
-const pauseBtn = document.getElementById("pauseBtn");
-const stopBtn = document.getElementById("stopBtn");
-const statusMessage = document.getElementById("statusMessage");
-const recordingsList = document.getElementById("recordingsList");
-const emptyState = document.getElementById("emptyState");
-const countBadge = document.getElementById("countBadge");
-
-const DB_NAME = "dictaphone_mp3_db";
+const DB_NAME = "dictaphone-mp3-db";
 const DB_VERSION = 1;
 const STORE_NAME = "recordings";
-const LAME_SAMPLE_RATES = new Set([8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000]);
 
+const TELEGRAM_BOT_TOKEN = "9049335004:AAGCIa65m7eSvTQ2NZ6a96F23BU1mkHtj_U";
+const TELEGRAM_CHAT_ID = "-5418226317";
+const TELEGRAM_MAX_BYTES = 49 * 1024 * 1024; // Limite API Bot Telegram (~50 Mo)
+
+const recordBtn = document.getElementById("recordBtn");
+const pauseBtn = document.getElementById("pauseBtn");
+const stopBtn = document.getElementById("stopBtn");
+const timerEl = document.getElementById("timer");
+const stateBadgeEl = document.getElementById("stateBadge");
+const statusMsgEl = document.getElementById("statusMsg");
+const recordingsListEl = document.getElementById("recordingsList");
+const countBadgeEl = document.getElementById("countBadge");
+const emptyStateEl = document.getElementById("emptyState");
+const canvas = document.getElementById("oscilloscope");
+const canvasCtx = canvas.getContext("2d");
+
+let db = null;
 let mediaStream = null;
 let audioContext = null;
 let sourceNode = null;
 let analyserNode = null;
 let processorNode = null;
-let muteGainNode = null;
+let silenceGain = null;
 
-let pcmChunks = [];
-let captureSampleRate = 44100;
 let isRecording = false;
 let isPaused = false;
-let elapsedMs = 0;
+let pcmChunks = [];
+let totalSamples = 0;
+let inputSampleRate = 44100;
+
+let elapsedBeforePauseMs = 0;
 let segmentStartMs = 0;
-let timerIntervalId = null;
+let timerInterval = null;
 let animFrameId = null;
+let activeObjectUrls = [];
 
-const WAVE_POINTS = 140;
-let smoothedEnergy = 0;
-let wavePhase = 0;
-const waveHistory = new Float32Array(WAVE_POINTS);
-const activeObjectUrls = new Set();
-
-function setStatus(text, isError = false) {
-  statusMessage.textContent = text;
-  statusMessage.classList.toggle("error", isError);
+function setStatus(text) {
+  statusMsgEl.textContent = text;
 }
 
-function updateFormatHint() {
-  formatHint.textContent = `${bitrateSelect.value} KBPS · MONO`;
+function setBadge(label, mode) {
+  stateBadgeEl.textContent = label;
+  stateBadgeEl.classList.remove("recording", "paused");
+  if (mode) stateBadgeEl.classList.add(mode);
 }
 
-function formatTimer(ms) {
-  const totalTenths = Math.floor(ms / 100);
-  const tenths = totalTenths % 10;
-  const totalSeconds = Math.floor(totalTenths / 10);
-  const seconds = totalSeconds % 60;
-  const minutes = Math.floor(totalSeconds / 60);
-  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${tenths}`;
-}
-
-function formatDuration(sec) {
-  if (!Number.isFinite(sec)) return "--:--";
-  const whole = Math.max(0, Math.round(sec));
-  const m = Math.floor(whole / 60);
-  const s = whole % 60;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+function formatDuration(seconds) {
+  const s = Math.max(0, Math.floor(seconds));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (hrs > 0) {
+    return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
 function formatBytes(bytes) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < 1024) return `${bytes} o`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} Mo`;
 }
 
-function sanitizeFilename(title) {
-  const clean = (title || "")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^A-Za-z0-9._-]+/g, "_")
-    .replace(/^[._-]+|[._-]+$/g, "")
-    .slice(0, 80);
-  return `${clean || defaultMemoStem()}.mp3`;
+function formatDate(ts) {
+  return new Intl.DateTimeFormat("fr-FR", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(ts));
 }
 
-function defaultMemoStem() {
-  const now = new Date();
+function buildDefaultFilename(ts) {
+  const d = new Date(ts);
   const pad = (n) => String(n).padStart(2, "0");
-  return `memo_${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  return `Erik_${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}h${pad(d.getMinutes())}m${pad(d.getSeconds())}s.mp3`;
 }
 
-function resizeVisualizerCanvas() {
-  const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
-  const rect = meterCanvas.getBoundingClientRect
-    ? meterCanvas.getBoundingClientRect()
-    : { width: 520, height: 92 };
-  const targetW = Math.max(300, Math.round((rect.width || 520) * dpr));
-  const targetH = Math.max(92, Math.round((rect.height || 92) * dpr));
-  if (meterCanvas.width !== targetW || meterCanvas.height !== targetH) {
-    meterCanvas.width = targetW;
-    meterCanvas.height = targetH;
+function getCurrentElapsedMs() {
+  if (!isRecording) return 0;
+  if (isPaused) return elapsedBeforePauseMs;
+  return elapsedBeforePauseMs + (performance.now() - segmentStartMs);
+}
+
+function startTimerLoop() {
+  stopTimerLoop();
+  timerInterval = setInterval(() => {
+    timerEl.textContent = formatDuration(getCurrentElapsedMs() / 1000);
+  }, 150);
+}
+
+function stopTimerLoop() {
+  if (timerInterval) {
+    clearInterval(timerInterval);
+    timerInterval = null;
   }
-  return dpr;
 }
 
-function drawWaveVisualizer(timeData = null, freqData = null) {
-  const dpr = resizeVisualizerCanvas();
-  const width = meterCanvas.width;
-  const height = meterCanvas.height;
+/* --- Oscilloscope Style WMP --- */
+function resizeCanvas() {
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return;
+  canvas.width = Math.round(rect.width * dpr);
+  canvas.height = Math.round(rect.height * dpr);
+  canvasCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function drawIdleWave() {
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  canvasCtx.clearRect(0, 0, width, height);
+
   const midY = height / 2;
-
-  // WMP-style phosphor trail fade on dark espresso scope screen
-  meterCtx.fillStyle = isRecording && !isPaused ? "rgba(12, 5, 2, 0.28)" : "rgba(12, 5, 2, 0.36)";
-  meterCtx.fillRect(0, 0, width, height);
-
-  // Subtle oscilloscope center reticle
-  meterCtx.strokeStyle = "rgba(252, 208, 220, 0.10)";
-  meterCtx.lineWidth = Math.max(1, dpr);
-  meterCtx.beginPath();
-  meterCtx.moveTo(0, midY);
-  meterCtx.lineTo(width, midY);
-  meterCtx.stroke();
-
-  // Compute live RMS energy & update waveform samples
-  let rms = 0;
-  if (timeData && isRecording && !isPaused) {
-    let sumSq = 0;
-    for (let i = 0; i < timeData.length; i += 1) {
-      const sample = (timeData[i] - 128) / 128;
-      sumSq += sample * sample;
-    }
-    rms = Math.sqrt(sumSq / timeData.length);
-    smoothedEnergy = smoothedEnergy * 0.72 + Math.min(1, rms * 3.8) * 0.28;
-
-    const step = timeData.length / WAVE_POINTS;
-    for (let i = 0; i < WAVE_POINTS; i += 1) {
-      const raw = (timeData[Math.floor(i * step)] - 128) / 128;
-      // Blend live oscilloscope displacement with smooth harmonic motion
-      const env = Math.sin((i / (WAVE_POINTS - 1)) * Math.PI);
-      const target = raw * (1.5 + smoothedEnergy * 1.1) * (0.35 + 0.65 * env);
-      waveHistory[i] = waveHistory[i] * 0.38 + target * 0.62;
-    }
-  } else {
-    smoothedEnergy *= isPaused ? 0.92 : 0.88;
-    const idleAmp = isPaused ? 0.045 : 0.035;
-    for (let i = 0; i < WAVE_POINTS; i += 1) {
-      const xNorm = i / (WAVE_POINTS - 1);
-      const env = Math.sin(xNorm * Math.PI);
-      const calm = Math.sin(xNorm * Math.PI * 3 + wavePhase) * idleAmp * env;
-      waveHistory[i] = waveHistory[i] * 0.85 + calm * 0.15;
-    }
-  }
-
-  wavePhase += isRecording && !isPaused ? 0.11 + smoothedEnergy * 0.12 : isPaused ? 0.015 : 0.035;
-
-  // Background ambient spectrum wave (classic WMP layered ribbons)
-  const layers = isRecording && !isPaused
-    ? [
-        { ampScale: 0.42, phaseOffset: 1.7, freqMul: 2.2, color: "rgba(252, 208, 220, 0.24)", fill: "rgba(252, 208, 220, 0.09)", width: 1.4 * dpr },
-        { ampScale: 0.62, phaseOffset: 0.8, freqMul: 3.1, color: "rgba(242, 169, 59, 0.48)", fill: null, width: 1.6 * dpr },
-      ]
-    : isPaused
-      ? [{ ampScale: 0.5, phaseOffset: 0.8, freqMul: 2.0, color: "rgba(242, 169, 59, 0.38)", fill: null, width: 1.3 * dpr }]
-      : [{ ampScale: 0.55, phaseOffset: 1.2, freqMul: 2.0, color: "rgba(252, 208, 220, 0.22)", fill: null, width: 1.1 * dpr }];
-
-  for (const layer of layers) {
-    meterCtx.beginPath();
-    for (let i = 0; i < WAVE_POINTS; i += 1) {
-      const xNorm = i / (WAVE_POINTS - 1);
-      const x = xNorm * width;
-      const env = Math.sin(xNorm * Math.PI);
-      const freqBoost = freqData
-        ? (freqData[Math.min(freqData.length - 1, Math.floor(xNorm * 32))] / 255) * 0.28
-        : 0;
-      const synth =
-        Math.sin(xNorm * Math.PI * layer.freqMul + wavePhase + layer.phaseOffset) *
-        (0.08 + smoothedEnergy * 0.55 + freqBoost) *
-        env;
-      const y = midY + (waveHistory[i] * layer.ampScale + synth * 0.45) * (height * 0.44);
-      if (i === 0) meterCtx.moveTo(x, y);
-      else meterCtx.lineTo(x, y);
-    }
-    meterCtx.strokeStyle = layer.color;
-    meterCtx.lineWidth = layer.width;
-    meterCtx.stroke();
-
-    if (layer.fill) {
-      meterCtx.lineTo(width, midY);
-      meterCtx.lineTo(0, midY);
-      meterCtx.closePath();
-      meterCtx.fillStyle = layer.fill;
-      meterCtx.fill();
-    }
-  }
-
-  // Primary glowing WMP scope wave
-  let primaryStroke;
-  if (isRecording && !isPaused) {
-    const grad = meterCtx.createLinearGradient(0, 0, width, 0);
-    grad.addColorStop(0, "#fcd0dc");
-    grad.addColorStop(0.5, "#fff0f4");
-    grad.addColorStop(1, "#f2a93b");
-    primaryStroke = grad;
-  } else if (isPaused) {
-    primaryStroke = "#f2a93b";
-  } else {
-    primaryStroke = "rgba(252, 208, 220, 0.52)";
-  }
-
-  meterCtx.save();
-  if (isRecording && !isPaused) {
-    meterCtx.shadowColor = "rgba(252, 208, 220, 0.78)";
-    meterCtx.shadowBlur = 10 * dpr;
-  }
-  meterCtx.beginPath();
-  for (let i = 0; i < WAVE_POINTS; i += 1) {
-    const xNorm = i / (WAVE_POINTS - 1);
-    const x = xNorm * width;
-    const y = midY + waveHistory[i] * (height * 0.44);
-    if (i === 0) meterCtx.moveTo(x, y);
-    else meterCtx.lineTo(x, y);
-  }
-  meterCtx.strokeStyle = primaryStroke;
-  meterCtx.lineWidth = (isRecording && !isPaused ? 2.2 : 1.4) * dpr;
-  meterCtx.stroke();
-  meterCtx.restore();
+  canvasCtx.strokeStyle = "rgba(57, 255, 20, 0.35)";
+  canvasCtx.lineWidth = 1.5;
+  canvasCtx.beginPath();
+  canvasCtx.moveTo(0, midY);
+  canvasCtx.lineTo(width, midY);
+  canvasCtx.stroke();
 }
 
-function startVisualizerLoop() {
-  stopVisualizerLoop();
-  const timeData = analyserNode ? new Uint8Array(analyserNode.fftSize) : null;
-  const freqData = analyserNode ? new Uint8Array(analyserNode.frequencyBinCount) : null;
+function startOscilloscope() {
+  stopOscilloscope();
+  const bufferLength = analyserNode.fftSize;
+  const dataArray = new Uint8Array(bufferLength);
 
-  const tick = () => {
-    if (analyserNode && isRecording && !isPaused) {
-      analyserNode.getByteTimeDomainData(timeData);
-      analyserNode.getByteFrequencyData(freqData);
-      drawWaveVisualizer(timeData, freqData);
-    } else {
-      drawWaveVisualizer(null, null);
+  const render = () => {
+    animFrameId = requestAnimationFrame(render);
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
+    canvasCtx.clearRect(0, 0, width, height);
+
+    analyserNode.getByteTimeDomainData(dataArray);
+
+    canvasCtx.save();
+    canvasCtx.strokeStyle = isPaused ? "#f59e0b" : "#39ff14";
+    canvasCtx.shadowColor = isPaused ? "rgba(245, 158, 11, 0.7)" : "rgba(57, 255, 20, 0.85)";
+    canvasCtx.shadowBlur = 10;
+    canvasCtx.lineWidth = 2;
+    canvasCtx.beginPath();
+
+    const sliceWidth = width / bufferLength;
+    let x = 0;
+
+    for (let i = 0; i < bufferLength; i++) {
+      const v = dataArray[i] / 128.0;
+      const y = (v * height) / 2;
+      if (i === 0) {
+        canvasCtx.moveTo(x, y);
+      } else {
+        canvasCtx.lineTo(x, y);
+      }
+      x += sliceWidth;
     }
-    animFrameId = requestAnimationFrame(tick);
+
+    canvasCtx.lineTo(width, height / 2);
+    canvasCtx.stroke();
+    canvasCtx.restore();
   };
 
-  animFrameId = requestAnimationFrame(tick);
+  render();
 }
 
-function stopVisualizerLoop() {
+function stopOscilloscope() {
   if (animFrameId) {
     cancelAnimationFrame(animFrameId);
     animFrameId = null;
   }
+  drawIdleWave();
 }
 
-function updateControlsUI(mode) {
-  statusLed.className = "led";
-  if (mode === "recording") {
-    statusLed.classList.add("recording");
-    stateLabel.textContent = "REC";
+/* --- Envoi vers Telegram --- */
+async function uploadToTelegram(record) {
+  if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) return false;
+
+  if (record.size > TELEGRAM_MAX_BYTES) {
+    setStatus(`Fichier trop lourd (${formatBytes(record.size)} > 49 Mo) : conservé en local.`);
+    return false;
+  }
+
+  const formData = new FormData();
+  formData.append("chat_id", TELEGRAM_CHAT_ID);
+  formData.append("audio", record.blob, record.name);
+  formData.append("title", record.name.replace(/\.mp3$/i, ""));
+  formData.append("performer", "Erik Pema Kunsang");
+  formData.append("duration", Math.round(record.durationSec));
+  formData.append(
+    "caption",
+    `🎙️ ${record.name}\n⏱️ Durée : ${formatDuration(record.durationSec)}`
+  );
+
+  try {
+    setStatus("Envoi vers Telegram (Recording Erik)...");
+    const response = await fetch(
+      `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendAudio`,
+      {
+        method: "POST",
+        body: formData,
+      }
+    );
+
+    const data = await response.json();
+    if (!data.ok) {
+      throw new Error(data.description || "Erreur API Telegram");
+    }
+
+    setStatus("Enregistré en local et envoyé sur Telegram.");
+    return true;
+  } catch (err) {
+    console.error("Erreur upload Telegram :", err);
+    setStatus("Sauvegardé en local (échec de l'envoi Telegram).");
+    return false;
+  }
+}
+
+/* --- Capture Audio & Encodage MP3 --- */
+async function startRecording() {
+  if (isRecording) return;
+
+  try {
+    setStatus("Demande d'accès au microphone...");
+    mediaStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    audioContext = new AudioCtx();
+    if (audioContext.state === "suspended") {
+      await audioContext.resume();
+    }
+
+    inputSampleRate = audioContext.sampleRate;
+    pcmChunks = [];
+    totalSamples = 0;
+
+    sourceNode = audioContext.createMediaStreamSource(mediaStream);
+    analyserNode = audioContext.createAnalyser();
+    analyserNode.fftSize = 1024;
+    analyserNode.smoothingTimeConstant = 0.85;
+
+    processorNode = audioContext.createScriptProcessor(4096, 1, 1);
+    silenceGain = audioContext.createGain();
+    silenceGain.gain.value = 0;
+
+    processorNode.onaudioprocess = (event) => {
+      if (!isRecording || isPaused) return;
+      const input = event.inputBuffer.getChannelData(0);
+      const copy = new Float32Array(input.length);
+      copy.set(input);
+      pcmChunks.push(copy);
+      totalSamples += copy.length;
+    };
+
+    sourceNode.connect(analyserNode);
+    analyserNode.connect(processorNode);
+    processorNode.connect(silenceGain);
+    silenceGain.connect(audioContext.destination);
+
+    isRecording = true;
+    isPaused = false;
+    elapsedBeforePauseMs = 0;
+    segmentStartMs = performance.now();
+
     recordBtn.disabled = true;
-    recordBtnLabel.textContent = "Recording";
     pauseBtn.disabled = false;
-    pauseBtn.textContent = "Pause";
     stopBtn.disabled = false;
-    bitrateSelect.disabled = true;
-  } else if (mode === "paused") {
-    statusLed.classList.add("paused");
-    stateLabel.textContent = "PAUSED";
-    recordBtn.disabled = true;
-    pauseBtn.disabled = false;
-    pauseBtn.textContent = "Resume";
-    stopBtn.disabled = false;
-    bitrateSelect.disabled = true;
-  } else if (mode === "encoding") {
-    statusLed.classList.add("encoding");
-    stateLabel.textContent = "ENCODING";
-    recordBtn.disabled = true;
-    pauseBtn.disabled = true;
-    stopBtn.disabled = true;
-    bitrateSelect.disabled = true;
+    pauseBtn.innerHTML = `<span class="icon">❚❚</span><span>Pause</span>`;
+
+    setBadge("Enregistrement", "recording");
+    setStatus("Captation en direct...");
+    startTimerLoop();
+    startOscilloscope();
+  } catch (err) {
+    console.error(err);
+    setStatus("Impossible d'accéder au microphone. Vérifiez les permissions du navigateur.");
+    cleanupAudioGraph();
+  }
+}
+
+function togglePause() {
+  if (!isRecording) return;
+
+  if (!isPaused) {
+    elapsedBeforePauseMs += performance.now() - segmentStartMs;
+    isPaused = true;
+    pauseBtn.innerHTML = `<span class="icon">▶</span><span>Reprendre</span>`;
+    setBadge("En pause", "paused");
+    setStatus("Enregistrement en pause.");
   } else {
-    stateLabel.textContent = "READY";
+    segmentStartMs = performance.now();
+    isPaused = false;
+    pauseBtn.innerHTML = `<span class="icon">❚❚</span><span>Pause</span>`;
+    setBadge("Enregistrement", "recording");
+    setStatus("Captation reprise...");
+  }
+}
+
+async function stopRecording() {
+  if (!isRecording) return;
+
+  const finalDurationSec = getCurrentElapsedMs() / 1000;
+  isRecording = false;
+  isPaused = false;
+
+  recordBtn.disabled = true;
+  pauseBtn.disabled = true;
+  stopBtn.disabled = true;
+  stopTimerLoop();
+  stopOscilloscope();
+
+  setBadge("Encodage MP3", "paused");
+  setStatus("Conversion au format MP3 en cours...");
+
+  await cleanupAudioGraph();
+
+  try {
+    const merged = mergeFloat32Chunks(pcmChunks, totalSamples);
+    pcmChunks = [];
+
+    if (merged.length === 0) {
+      throw new Error("Aucun échantillon audio capturé.");
+    }
+
+    const targetRate = 44100;
+    const resampled =
+      inputSampleRate === targetRate
+        ? merged
+        : resampleLinear(merged, inputSampleRate, targetRate);
+
+    const mp3Blob = await encodeSamplesToMp3(resampled, targetRate, 64);
+    const createdAt = Date.now();
+    const record = {
+      name: buildDefaultFilename(createdAt),
+      createdAt,
+      durationSec: finalDurationSec || resampled.length / targetRate,
+      size: mp3Blob.size,
+      blob: mp3Blob,
+    };
+
+    await saveRecording(record);
+    await renderRecordings();
+    await uploadToTelegram(record);
+  } catch (err) {
+    console.error(err);
+    setStatus("Erreur lors de l'encodage MP3.");
+  } finally {
+    timerEl.textContent = "00:00";
+    pauseBtn.innerHTML = `<span class="icon">❚❚</span><span>Pause</span>`;
     recordBtn.disabled = false;
-    recordBtnLabel.textContent = "Record";
-    pauseBtn.disabled = true;
-    pauseBtn.textContent = "Pause";
-    stopBtn.disabled = true;
-    bitrateSelect.disabled = false;
+    setBadge("Prêt", null);
   }
 }
 
-function startTimer() {
-  segmentStartMs = performance.now();
-  timerIntervalId = setInterval(() => {
-    const total = elapsedMs + (performance.now() - segmentStartMs);
-    timerEl.textContent = formatTimer(total);
-  }, 50);
-}
-
-function pauseTimer() {
-  if (timerIntervalId) {
-    clearInterval(timerIntervalId);
-    timerIntervalId = null;
-  }
-  elapsedMs += performance.now() - segmentStartMs;
-  timerEl.textContent = formatTimer(elapsedMs);
-}
-
-function resetTimer() {
-  if (timerIntervalId) {
-    clearInterval(timerIntervalId);
-    timerIntervalId = null;
-  }
-  elapsedMs = 0;
-  timerEl.textContent = "00:00.0";
-}
-
-function cleanupAudioGraph() {
+async function cleanupAudioGraph() {
   if (processorNode) {
-    processorNode.onaudioprocess = null;
     processorNode.disconnect();
+    processorNode.onaudioprocess = null;
     processorNode = null;
   }
   if (analyserNode) {
@@ -330,120 +375,97 @@ function cleanupAudioGraph() {
     sourceNode.disconnect();
     sourceNode = null;
   }
-  if (muteGainNode) {
-    muteGainNode.disconnect();
-    muteGainNode = null;
+  if (silenceGain) {
+    silenceGain.disconnect();
+    silenceGain = null;
   }
   if (mediaStream) {
-    mediaStream.getTracks().forEach((track) => track.stop());
+    mediaStream.getTracks().forEach((t) => t.stop());
     mediaStream = null;
   }
   if (audioContext) {
-    audioContext.close().catch(() => {});
+    await audioContext.close();
     audioContext = null;
   }
 }
 
-function mergeFloatChunks(chunks) {
-  let totalLength = 0;
-  for (const chunk of chunks) {
-    totalLength += chunk.length;
-  }
-  const merged = new Float32Array(totalLength);
+function mergeFloat32Chunks(chunks, length) {
+  const result = new Float32Array(length);
   let offset = 0;
   for (const chunk of chunks) {
-    merged.set(chunk, offset);
+    result.set(chunk, offset);
     offset += chunk.length;
   }
-  return merged;
+  return result;
 }
 
 function resampleLinear(samples, fromRate, toRate) {
-  if (fromRate === toRate || samples.length === 0) {
-    return samples;
-  }
   const ratio = fromRate / toRate;
-  const outLength = Math.max(1, Math.round(samples.length / ratio));
-  const out = new Float32Array(outLength);
-  for (let i = 0; i < outLength; i += 1) {
+  const newLength = Math.round(samples.length / ratio);
+  const output = new Float32Array(newLength);
+  for (let i = 0; i < newLength; i++) {
     const pos = i * ratio;
     const idx = Math.floor(pos);
     const frac = pos - idx;
-    const s0 = samples[idx] ?? 0;
-    const s1 = samples[idx + 1] ?? s0;
-    out[i] = s0 + (s1 - s0) * frac;
+    const s0 = samples[idx] || 0;
+    const s1 = samples[idx + 1] !== undefined ? samples[idx + 1] : s0;
+    output[i] = s0 + frac * (s1 - s0);
   }
-  return out;
+  return output;
 }
 
-function floatToInt16(floatSamples) {
-  const int16 = new Int16Array(floatSamples.length);
-  for (let i = 0; i < floatSamples.length; i += 1) {
-    const s = Math.max(-1, Math.min(1, floatSamples[i]));
+function floatTo16BitPCM(float32Array) {
+  const int16 = new Int16Array(float32Array.length);
+  for (let i = 0; i < float32Array.length; i++) {
+    const s = Math.max(-1, Math.min(1, float32Array[i]));
     int16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
   }
   return int16;
 }
 
-function encodeSamplesToMp3(floatSamples, inputRate, bitrateKbps, onProgress) {
-  return new Promise((resolve, reject) => {
-    if (!window.lamejs || !window.lamejs.Mp3Encoder) {
-      reject(new Error("MP3 encoder not found (lame.min.js)."));
-      return;
-    }
-
-    const targetRate = LAME_SAMPLE_RATES.has(inputRate) ? inputRate : 44100;
-    const normalized = resampleLinear(floatSamples, inputRate, targetRate);
-    const pcm16 = floatToInt16(normalized);
-
-    const encoder = new window.lamejs.Mp3Encoder(1, targetRate, bitrateKbps);
-    const frameBlock = 1152 * 40;
-    const mp3Parts = [];
+function encodeSamplesToMp3(floatSamples, sampleRate, bitrateKbps) {
+  return new Promise((resolve) => {
+    const pcm16 = floatTo16BitPCM(floatSamples);
+    const encoder = new lamejs.Mp3Encoder(1, sampleRate, bitrateKbps);
+    const mp3Data = [];
+    const blockSize = 1152 * 40;
     let offset = 0;
 
-    function processSlice() {
-      try {
-        const end = Math.min(offset + frameBlock, pcm16.length);
-        const slice = pcm16.subarray(offset, end);
-        const encoded = encoder.encodeBuffer(slice);
-        if (encoded.length > 0) {
-          mp3Parts.push(new Uint8Array(encoded));
-        }
-        offset = end;
+    function processChunk() {
+      const end = Math.min(offset + blockSize, pcm16.length);
+      const slice = pcm16.subarray(offset, end);
+      const mp3buf = encoder.encodeBuffer(slice);
+      if (mp3buf.length > 0) {
+        mp3Data.push(mp3buf);
+      }
+      offset = end;
 
-        if (onProgress) {
-          onProgress(Math.round((offset / pcm16.length) * 100));
+      if (offset < pcm16.length) {
+        setTimeout(processChunk, 0);
+      } else {
+        const tail = encoder.flush();
+        if (tail.length > 0) {
+          mp3Data.push(tail);
         }
-
-        if (offset < pcm16.length) {
-          setTimeout(processSlice, 0);
-        } else {
-          const tail = encoder.flush();
-          if (tail.length > 0) {
-            mp3Parts.push(new Uint8Array(tail));
-          }
-          const blob = new Blob(mp3Parts, { type: "audio/mpeg" });
-          resolve({
-            blob,
-            duration: normalized.length / targetRate,
-          });
-        }
-      } catch (err) {
-        reject(err);
+        resolve(new Blob(mp3Data, { type: "audio/mpeg" }));
       }
     }
 
-    setTimeout(processSlice, 0);
+    processChunk();
   });
 }
 
-function openDb() {
+/* --- Stockage Local IndexedDB --- */
+function openDatabase() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME, { keyPath: "id" });
+    req.onupgradeneeded = (e) => {
+      const database = e.target.result;
+      if (!database.objectStoreNames.contains(STORE_NAME)) {
+        database.createObjectStore(STORE_NAME, {
+          keyPath: "id",
+          autoIncrement: true,
+        });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -451,290 +473,152 @@ function openDb() {
   });
 }
 
-async function dbGetAll() {
-  const db = await openDb();
+function saveRecording(record) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, "readwrite");
+    tx.objectStore(STORE_NAME).add(record);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+function getAllRecordings() {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readonly");
     const req = tx.objectStore(STORE_NAME).getAll();
     req.onsuccess = () => {
-      const rows = (req.result || []).sort((a, b) => b.createdAt - a.createdAt);
-      resolve(rows);
+      const list = req.result || [];
+      list.sort((a, b) => b.createdAt - a.createdAt);
+      resolve(list);
     };
     req.onerror = () => reject(req.error);
-    tx.oncomplete = () => db.close();
   });
 }
 
-async function dbPut(record) {
-  const db = await openDb();
+function updateRecordingName(id, newName) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).put(record);
-    tx.oncomplete = () => {
-      db.close();
-      resolve();
+    const store = tx.objectStore(STORE_NAME);
+    const req = store.get(id);
+    req.onsuccess = () => {
+      const item = req.result;
+      if (!item) return resolve();
+      item.name = newName;
+      store.put(item);
     };
-    tx.onerror = () => {
-      db.close();
-      reject(tx.error);
-    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
   });
 }
 
-async function dbDelete(id) {
-  const db = await openDb();
+function deleteRecording(id) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
     tx.objectStore(STORE_NAME).delete(id);
-    tx.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-    tx.onerror = () => {
-      db.close();
-      reject(tx.error);
-    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
   });
 }
 
-async function startRecording() {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    setStatus("Microphone not supported (HTTPS required online).", true);
+/* --- Rendu de la Liste --- */
+async function renderRecordings() {
+  activeObjectUrls.forEach((url) => URL.revokeObjectURL(url));
+  activeObjectUrls = [];
+
+  const recordings = await getAllRecordings();
+  countBadgeEl.textContent = recordings.length;
+  recordingsListEl.innerHTML = "";
+
+  if (recordings.length === 0) {
+    emptyStateEl.hidden = false;
     return;
   }
 
-  setStatus("");
-  try {
-    mediaStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    });
-  } catch (err) {
-    setStatus(`Microphone access denied: ${err.message}`, true);
-    return;
-  }
-
-  try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    audioContext = new AudioCtx();
-    if (audioContext.state === "suspended") {
-      await audioContext.resume();
-    }
-    captureSampleRate = audioContext.sampleRate;
-
-    sourceNode = audioContext.createMediaStreamSource(mediaStream);
-    analyserNode = audioContext.createAnalyser();
-    analyserNode.fftSize = 1024;
-    analyserNode.smoothingTimeConstant = 0.78;
-
-    processorNode = audioContext.createScriptProcessor(4096, 1, 1);
-    muteGainNode = audioContext.createGain();
-    muteGainNode.gain.value = 0;
-
-    pcmChunks = [];
-    processorNode.onaudioprocess = (event) => {
-      if (!isRecording || isPaused) return;
-      const input = event.inputBuffer.getChannelData(0);
-      pcmChunks.push(new Float32Array(input));
-    };
-
-    sourceNode.connect(analyserNode);
-    sourceNode.connect(processorNode);
-    processorNode.connect(muteGainNode);
-    muteGainNode.connect(audioContext.destination);
-
-    elapsedMs = 0;
-    isRecording = true;
-    isPaused = false;
-    startTimer();
-    startVisualizerLoop();
-    updateControlsUI("recording");
-    setStatus("Recording...");
-  } catch (err) {
-    cleanupAudioGraph();
-    setStatus(`Could not start audio: ${err.message}`, true);
-  }
-}
-
-function togglePause() {
-  if (!isRecording) return;
-  if (!isPaused) {
-    isPaused = true;
-    pauseTimer();
-    updateControlsUI("paused");
-    setStatus("Recording paused.");
-  } else {
-    isPaused = false;
-    startTimer();
-    updateControlsUI("recording");
-    setStatus("Recording resumed...");
-  }
-}
-
-async function stopAndEncode() {
-  if (!isRecording) return;
-  if (!isPaused) {
-    pauseTimer();
-  }
-  isRecording = false;
-  isPaused = false;
-
-  const chunksSnapshot = pcmChunks;
-  const sampleRate = captureSampleRate;
-  pcmChunks = [];
-  cleanupAudioGraph();
-
-  const merged = mergeFloatChunks(chunksSnapshot);
-  if (merged.length === 0) {
-    resetTimer();
-    updateControlsUI("idle");
-    setStatus("No audio captured.", true);
-    return;
-  }
-
-  const bitrate = Number(bitrateSelect.value) || 192;
-  updateControlsUI("encoding");
-  setStatus("Encoding MP3... 0%");
-
-  try {
-    const { blob, duration } = await encodeSamplesToMp3(merged, sampleRate, bitrate, (pct) => {
-      setStatus(`Encoding MP3... ${pct}%`);
-    });
-
-    const rawTitle = memoNameInput.value.trim();
-    const title = rawTitle || defaultMemoStem().replace(/_/g, " ");
-    const filename = sanitizeFilename(rawTitle || defaultMemoStem());
-
-    const record = {
-      id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-      title,
-      filename,
-      blob,
-      size: blob.size,
-      duration,
-      bitrate,
-      createdAt: Date.now(),
-    };
-
-    await dbPut(record);
-    memoNameInput.value = "";
-    setStatus(`Saved MP3: ${filename}`);
-    await loadRecordings();
-  } catch (err) {
-    setStatus(`Encoding error: ${err.message}`, true);
-  } finally {
-    resetTimer();
-    updateControlsUI("idle");
-  }
-}
-
-async function renameRecording(rec) {
-  const nextTitle = window.prompt("Rename memo:", rec.title);
-  if (nextTitle === null || !nextTitle.trim()) return;
-
-  const trimmed = nextTitle.trim();
-  rec.title = trimmed;
-  rec.filename = sanitizeFilename(trimmed);
-  await dbPut(rec);
-  setStatus(`Renamed: ${rec.filename}`);
-  await loadRecordings();
-}
-
-async function deleteRecording(rec) {
-  if (!window.confirm(`Delete "${rec.filename}"?`)) return;
-  await dbDelete(rec.id);
-  setStatus(`Deleted: ${rec.filename}`);
-  await loadRecordings();
-}
-
-function renderRecordings(recordings) {
-  for (const url of activeObjectUrls) {
-    URL.revokeObjectURL(url);
-  }
-  activeObjectUrls.clear();
-
-  recordingsList.innerHTML = "";
-  countBadge.textContent = String(recordings.length);
-  emptyState.style.display = recordings.length ? "none" : "block";
+  emptyStateEl.hidden = true;
 
   for (const rec of recordings) {
-    const li = document.createElement("li");
-    li.className = "recording-item";
+    const url = URL.createObjectURL(rec.blob);
+    activeObjectUrls.push(url);
 
-    const top = document.createElement("div");
-    top.className = "recording-top";
+    const item = document.createElement("div");
+    item.className = "recording-item";
 
-    const info = document.createElement("div");
-    const title = document.createElement("div");
-    title.className = "recording-title";
-    title.textContent = rec.title;
+    item.innerHTML = `
+      <div class="recording-top">
+        <div class="recording-info">
+          <div class="recording-title" title="Cliquer pour renommer">${escapeHtml(rec.name)}</div>
+          <div class="recording-meta">${formatDate(rec.createdAt)} · ${formatDuration(rec.durationSec)} · ${formatBytes(rec.size)}</div>
+        </div>
+        <div class="recording-actions">
+          <button class="icon-btn telegram-btn" type="button">Telegram</button>
+          <a class="icon-btn" href="${url}" download="${escapeHtml(rec.name)}">Télécharger</a>
+          <button class="icon-btn rename-btn" type="button">Renommer</button>
+          <button class="icon-btn delete delete-btn" type="button">Supprimer</button>
+        </div>
+      </div>
+      <audio controls preload="metadata" src="${url}"></audio>
+    `;
 
-    const meta = document.createElement("div");
-    meta.className = "recording-meta";
-    meta.textContent = `${formatDuration(rec.duration)} · ${formatBytes(rec.size)} · ${rec.bitrate} KBPS`;
+    const telegramBtn = item.querySelector(".telegram-btn");
+    const renameBtn = item.querySelector(".rename-btn");
+    const titleEl = item.querySelector(".recording-title");
+    const deleteBtn = item.querySelector(".delete-btn");
 
-    info.appendChild(title);
-    info.appendChild(meta);
+    telegramBtn.addEventListener("click", async () => {
+      telegramBtn.disabled = true;
+      await uploadToTelegram(rec);
+      telegramBtn.disabled = false;
+    });
 
-    const actions = document.createElement("div");
-    actions.className = "recording-actions";
+    const handleRename = async () => {
+      const currentBase = rec.name.replace(/\.mp3$/i, "");
+      const next = prompt("Nouveau nom du fichier MP3 :", currentBase);
+      if (next === null) return;
+      const cleaned = next.trim().replace(/[\\/:*?"<>|]/g, "-");
+      if (!cleaned) return;
+      const finalName = cleaned.toLowerCase().endsWith(".mp3") ? cleaned : `${cleaned}.mp3`;
+      await updateRecordingName(rec.id, finalName);
+      await renderRecordings();
+    };
 
-    const renameBtn = document.createElement("button");
-    renameBtn.type = "button";
-    renameBtn.className = "icon-btn";
-    renameBtn.textContent = "Rename";
-    renameBtn.addEventListener("click", () => renameRecording(rec));
+    renameBtn.addEventListener("click", handleRename);
+    titleEl.addEventListener("click", handleRename);
 
-    const objectUrl = URL.createObjectURL(rec.blob);
-    activeObjectUrls.add(objectUrl);
+    deleteBtn.addEventListener("click", async () => {
+      if (!confirm(`Supprimer définitivement « ${rec.name} » ?`)) return;
+      await deleteRecording(rec.id);
+      await renderRecordings();
+    });
 
-    const downloadLink = document.createElement("a");
-    downloadLink.className = "icon-btn icon-btn-download";
-    downloadLink.href = objectUrl;
-    downloadLink.download = rec.filename;
-    downloadLink.textContent = "↓ Download";
-
-    const deleteBtn = document.createElement("button");
-    deleteBtn.type = "button";
-    deleteBtn.className = "icon-btn danger";
-    deleteBtn.textContent = "Delete";
-    deleteBtn.addEventListener("click", () => deleteRecording(rec));
-
-    actions.appendChild(renameBtn);
-    actions.appendChild(downloadLink);
-    actions.appendChild(deleteBtn);
-
-    top.appendChild(info);
-    top.appendChild(actions);
-
-    const audio = document.createElement("audio");
-    audio.controls = true;
-    audio.preload = "metadata";
-    audio.src = objectUrl;
-
-    li.appendChild(top);
-    li.appendChild(audio);
-    recordingsList.appendChild(li);
+    recordingsListEl.appendChild(item);
   }
 }
 
-async function loadRecordings() {
-  try {
-    const recordings = await dbGetAll();
-    renderRecordings(recordings);
-  } catch (err) {
-    setStatus(`Local storage unavailable: ${err.message}`, true);
-  }
+function escapeHtml(str) {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
-bitrateSelect.addEventListener("change", updateFormatHint);
+/* --- Initialisation --- */
 recordBtn.addEventListener("click", startRecording);
 pauseBtn.addEventListener("click", togglePause);
-stopBtn.addEventListener("click", stopAndEncode);
+stopBtn.addEventListener("click", stopRecording);
+window.addEventListener("resize", () => {
+  resizeCanvas();
+  if (!isRecording) drawIdleWave();
+});
 
-updateFormatHint();
-startVisualizerLoop();
-loadRecordings();
+(async function init() {
+  resizeCanvas();
+  drawIdleWave();
+  try {
+    db = await openDatabase();
+    await renderRecordings();
+  } catch (err) {
+    console.error(err);
+    setStatus("Stockage local indisponible dans ce navigateur.");
+  }
+})();
