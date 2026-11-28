@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dictaphone · MP3</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <main class="shell">
+    <section class="deck" aria-label="Enregistreur MP3">
+      <header class="topbar">
+        <div class="brand">
+          <span class="led" id="statusLed" aria-hidden="true"></span>
+          <span class="brand-name">DICTAPHONE</span>
+          <span class="tag">MP3</span>
+        </div>
+        <div class="bitrate-wrap">
+          <label for="bitrateSelect" class="sr-only">Débit MP3</label>
+          <select id="bitrateSelect" title="Qualité MP3">
+            <option value="128">128 KBPS</option>
+            <option value="192" selected>192 KBPS</option>
+            <option value="320">320 KBPS</option>
+          </select>
+        </div>
+      </header>
+
+      <div class="display">
+        <div class="display-meta">
+          <span id="stateLabel">PRÊT</span>
+          <span id="formatHint">192 KBPS · MONO</span>
+        </div>
+        <div id="timer" class="timer" aria-live="off">00:00.0</div>
+        <canvas id="meterCanvas" class="meter" width="520" height="48" aria-hidden="true"></canvas>
+      </div>
+
+      <div class="title-row">
+        <input
+          id="memoNameInput"
+          type="text"
+          maxlength="80"
+          placeholder="Titre du mémo (optionnel)"
+          aria-label="Titre du mémo"
+        />
+      </div>
+
+      <div class="controls">
+        <button id="recordBtn" class="btn btn-record" type="button">
+          <span class="square-dot" aria-hidden="true"></span>
+          <span id="recordBtnLabel">Enregistrer</span>
+        </button>
+        <button id="pauseBtn" class="btn btn-secondary" type="button" disabled>
+          Pause
+        </button>
+        <button id="stopBtn" class="btn btn-stop" type="button" disabled>
+          Stop · MP3
+        </button>
+      </div>
+
+      <p id="statusMessage" class="status-msg" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="tapes" aria-label="Mémos enregistrés">
+      <div class="tapes-head">
+        <h2>Mémos</h2>
+        <span id="countBadge" class="count-badge">0</span>
+      </div>
+      <ul id="recordingsList" class="recordings-list"></ul>
+      <p id="emptyState" class="empty-state">Aucun enregistrement. Appuyez sur Enregistrer.</p>
+    </section>
+
+    <footer class="foot">
+      <span>Stockage local navigateur · Encodage MP3 client via </span>
+      <a href="https://lame.sourceforge.net" target="_blank" rel="noopener noreferrer">LAME</a>
+      <span> (LGPL)</span>
+    </footer>
+  </main>
+
+  <script src="./lame.min.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
