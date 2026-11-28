@@ -3,16 +3,23 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Dictaphone · MP3</title>
+  <title>Dictaphone · Simon Bérard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Almendra:wght@400;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
   <main class="shell">
+    <nav class="back-nav">
+      <a href="https://simonberard.monster/" class="back-link">← simonberard.monster</a>
+    </nav>
+
     <section class="deck" aria-label="MP3 Recorder">
       <header class="topbar">
         <div class="brand">
           <span class="led" id="statusLed" aria-hidden="true"></span>
-          <span class="brand-name">DICTAPHONE</span>
+          <h1 class="brand-name">Dictaphone</h1>
           <span class="tag">MP3</span>
         </div>
         <div class="bitrate-wrap">
@@ -31,7 +38,7 @@
           <span id="formatHint">192 KBPS · MONO</span>
         </div>
         <div id="timer" class="timer" aria-live="off">00:00.0</div>
-        <canvas id="meterCanvas" class="meter" width="520" height="92" aria-hidden="true"></canvas>
+        <canvas id="meterCanvas" class="meter" width="520" height="96" aria-hidden="true"></canvas>
       </div>
 
       <div class="title-row">

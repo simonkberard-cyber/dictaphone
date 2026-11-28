@@ -110,12 +110,12 @@ function drawWaveVisualizer(timeData = null, freqData = null) {
   const height = meterCanvas.height;
   const midY = height / 2;
 
-  // WMP-style phosphor trail fade on dark scope screen
-  meterCtx.fillStyle = isRecording && !isPaused ? "rgba(6, 7, 9, 0.28)" : "rgba(6, 7, 9, 0.36)";
+  // WMP-style phosphor trail fade on dark espresso scope screen
+  meterCtx.fillStyle = isRecording && !isPaused ? "rgba(12, 5, 2, 0.28)" : "rgba(12, 5, 2, 0.36)";
   meterCtx.fillRect(0, 0, width, height);
 
   // Subtle oscilloscope center reticle
-  meterCtx.strokeStyle = "rgba(255, 255, 255, 0.06)";
+  meterCtx.strokeStyle = "rgba(252, 208, 220, 0.10)";
   meterCtx.lineWidth = Math.max(1, dpr);
   meterCtx.beginPath();
   meterCtx.moveTo(0, midY);
@@ -157,12 +157,12 @@ function drawWaveVisualizer(timeData = null, freqData = null) {
   // Background ambient spectrum wave (classic WMP layered ribbons)
   const layers = isRecording && !isPaused
     ? [
-        { ampScale: 0.42, phaseOffset: 1.7, freqMul: 2.2, color: "rgba(56, 189, 248, 0.22)", fill: "rgba(34, 211, 238, 0.08)", width: 1.4 * dpr },
-        { ampScale: 0.62, phaseOffset: 0.8, freqMul: 3.1, color: "rgba(52, 211, 153, 0.42)", fill: null, width: 1.6 * dpr },
+        { ampScale: 0.42, phaseOffset: 1.7, freqMul: 2.2, color: "rgba(252, 208, 220, 0.24)", fill: "rgba(252, 208, 220, 0.09)", width: 1.4 * dpr },
+        { ampScale: 0.62, phaseOffset: 0.8, freqMul: 3.1, color: "rgba(242, 169, 59, 0.48)", fill: null, width: 1.6 * dpr },
       ]
     : isPaused
-      ? [{ ampScale: 0.5, phaseOffset: 0.8, freqMul: 2.0, color: "rgba(217, 138, 22, 0.35)", fill: null, width: 1.3 * dpr }]
-      : [{ ampScale: 0.55, phaseOffset: 1.2, freqMul: 2.0, color: "rgba(120, 140, 165, 0.24)", fill: null, width: 1.1 * dpr }];
+      ? [{ ampScale: 0.5, phaseOffset: 0.8, freqMul: 2.0, color: "rgba(242, 169, 59, 0.38)", fill: null, width: 1.3 * dpr }]
+      : [{ ampScale: 0.55, phaseOffset: 1.2, freqMul: 2.0, color: "rgba(252, 208, 220, 0.22)", fill: null, width: 1.1 * dpr }];
 
   for (const layer of layers) {
     meterCtx.beginPath();
@@ -198,19 +198,19 @@ function drawWaveVisualizer(timeData = null, freqData = null) {
   let primaryStroke;
   if (isRecording && !isPaused) {
     const grad = meterCtx.createLinearGradient(0, 0, width, 0);
-    grad.addColorStop(0, "#38bdf8");
-    grad.addColorStop(0.5, "#5eead4");
-    grad.addColorStop(1, "#60a5fa");
+    grad.addColorStop(0, "#fcd0dc");
+    grad.addColorStop(0.5, "#fff0f4");
+    grad.addColorStop(1, "#f2a93b");
     primaryStroke = grad;
   } else if (isPaused) {
-    primaryStroke = "#d98a16";
+    primaryStroke = "#f2a93b";
   } else {
-    primaryStroke = "rgba(210, 220, 230, 0.48)";
+    primaryStroke = "rgba(252, 208, 220, 0.52)";
   }
 
   meterCtx.save();
   if (isRecording && !isPaused) {
-    meterCtx.shadowColor = "rgba(56, 189, 248, 0.75)";
+    meterCtx.shadowColor = "rgba(252, 208, 220, 0.78)";
     meterCtx.shadowBlur = 10 * dpr;
   }
   meterCtx.beginPath();
@@ -692,10 +692,10 @@ function renderRecordings(recordings) {
     activeObjectUrls.add(objectUrl);
 
     const downloadLink = document.createElement("a");
-    downloadLink.className = "icon-btn";
+    downloadLink.className = "icon-btn icon-btn-download";
     downloadLink.href = objectUrl;
     downloadLink.download = rec.filename;
-    downloadLink.textContent = "MP3";
+    downloadLink.textContent = "↓ Download";
 
     const deleteBtn = document.createElement("button");
     deleteBtn.type = "button";
