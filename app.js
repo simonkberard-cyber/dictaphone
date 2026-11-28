@@ -4,19 +4,24 @@ const STORE_NAME = "recordings";
 
 const TELEGRAM_BOT_TOKEN = "9049335004:AAGCIa65m7eSvTQ2NZ6a96F23BU1mkHtj_U";
 const TELEGRAM_CHAT_ID = "-5418226317";
-const TELEGRAM_MAX_BYTES = 49 * 1024 * 1024;
+const TELEGRAM_MAX_BYTES = 49 * 1024 * 1024; // Limite API Bot Telegram (~50 Mo)
 
+const statusLedEl = document.getElementById("statusLed");
+const bitrateSelectEl = document.getElementById("bitrateSelect");
+const stateLabelEl = document.getElementById("stateLabel");
+const formatHintEl = document.getElementById("formatHint");
+const timerEl = document.getElementById("timer");
+const canvas = document.getElementById("meterCanvas");
+const canvasCtx = canvas ? canvas.getContext("2d") : null;
+const memoNameInputEl = document.getElementById("memoNameInput");
 const recordBtn = document.getElementById("recordBtn");
+const recordBtnLabelEl = document.getElementById("recordBtnLabel");
 const pauseBtn = document.getElementById("pauseBtn");
 const stopBtn = document.getElementById("stopBtn");
-const timerEl = document.getElementById("timer");
-const stateBadgeEl = document.getElementById("stateBadge");
-const statusMsgEl = document.getElementById("statusMsg");
+const statusMessageEl = document.getElementById("statusMessage");
 const recordingsListEl = document.getElementById("recordingsList");
 const countBadgeEl = document.getElementById("countBadge");
 const emptyStateEl = document.getElementById("emptyState");
-const canvas = document.getElementById("oscilloscope");
-const canvasCtx = canvas ? canvas.getContext("2d") : null;
 
 let db = null;
 let mediaStream = null;
@@ -39,17 +44,39 @@ let animFrameId = null;
 let activeObjectUrls = [];
 
 function setStatus(text) {
-  if (statusMsgEl) statusMsgEl.textContent = text;
+  if (statusMessageEl) statusMessageEl.textContent = text;
 }
 
-function setBadge(label, mode) {
-  if (!stateBadgeEl) return;
-  stateBadgeEl.textContent = label;
-  stateBadgeEl.classList.remove("recording", "paused");
-  if (mode) stateBadgeEl.classList.add(mode);
+function setState(label, mode) {
+  if (stateLabelEl) stateLabelEl.textContent = label;
+  if (statusLedEl) {
+    statusLedEl.classList.remove("recording", "paused", "is-recording", "is-paused");
+    if (mode) {
+      statusLedEl.classList.add(mode, `is-${mode}`);
+    }
+  }
 }
 
-function formatDuration(seconds) {
+function getSelectedBitrate() {
+  return bitrateSelectEl ? Number(bitrateSelectEl.value) || 192 : 192;
+}
+
+function updateFormatHint() {
+  if (formatHintEl) {
+    formatHintEl.textContent = `${getSelectedBitrate()} KBPS · MONO`;
+  }
+}
+
+function formatTimerTenths(ms) {
+  const totalTenths = Math.max(0, Math.floor(ms / 100));
+  const tenths = totalTenths % 10;
+  const totalSeconds = Math.floor(totalTenths / 10);
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${tenths}`;
+}
+
+function formatDurationShort(seconds) {
   const s = Math.max(0, Math.floor(seconds));
   const hrs = Math.floor(s / 3600);
   const mins = Math.floor((s % 3600) / 60);
@@ -61,13 +88,13 @@ function formatDuration(seconds) {
 }
 
 function formatBytes(bytes) {
-  if (bytes < 1024) return `${bytes} o`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} Mo`;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 function formatDate(ts) {
-  return new Intl.DateTimeFormat("fr-FR", {
+  return new Intl.DateTimeFormat("en-GB", {
     day: "2-digit",
     month: "short",
     year: "numeric",
@@ -76,7 +103,16 @@ function formatDate(ts) {
   }).format(new Date(ts));
 }
 
-function buildDefaultFilename(ts) {
+function buildFilename(ts, customTitle) {
+  const cleaned = (customTitle || "")
+    .trim()
+    .replace(/[\\/:*?"<>|]/g, "-")
+    .replace(/\.mp3$/i, "");
+
+  if (cleaned) {
+    return `${cleaned}.mp3`;
+  }
+
   const d = new Date(ts);
   const pad = (n) => String(n).padStart(2, "0");
   return `Erik_${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}h${pad(d.getMinutes())}m${pad(d.getSeconds())}s.mp3`;
@@ -91,8 +127,10 @@ function getCurrentElapsedMs() {
 function startTimerLoop() {
   stopTimerLoop();
   timerInterval = setInterval(() => {
-    if (timerEl) timerEl.textContent = formatDuration(getCurrentElapsedMs() / 1000);
-  }, 150);
+    if (timerEl) {
+      timerEl.textContent = formatTimerTenths(getCurrentElapsedMs());
+    }
+  }, 80);
 }
 
 function stopTimerLoop() {
@@ -115,12 +153,12 @@ function resizeCanvas() {
 
 function drawIdleWave() {
   if (!canvas || !canvasCtx) return;
-  const width = canvas.clientWidth;
-  const height = canvas.clientHeight;
+  const width = canvas.clientWidth || canvas.width;
+  const height = canvas.clientHeight || canvas.height;
   canvasCtx.clearRect(0, 0, width, height);
 
   const midY = height / 2;
-  canvasCtx.strokeStyle = "rgba(57, 255, 20, 0.35)";
+  canvasCtx.strokeStyle = "rgba(252, 208, 220, 0.35)";
   canvasCtx.lineWidth = 1.5;
   canvasCtx.beginPath();
   canvasCtx.moveTo(0, midY);
@@ -136,16 +174,16 @@ function startOscilloscope() {
 
   const render = () => {
     animFrameId = requestAnimationFrame(render);
-    const width = canvas.clientWidth;
-    const height = canvas.clientHeight;
+    const width = canvas.clientWidth || canvas.width;
+    const height = canvas.clientHeight || canvas.height;
     canvasCtx.clearRect(0, 0, width, height);
 
     analyserNode.getByteTimeDomainData(dataArray);
 
     canvasCtx.save();
-    canvasCtx.strokeStyle = isPaused ? "#f59e0b" : "#39ff14";
-    canvasCtx.shadowColor = isPaused ? "rgba(245, 158, 11, 0.7)" : "rgba(57, 255, 20, 0.85)";
-    canvasCtx.shadowBlur = 10;
+    canvasCtx.strokeStyle = isPaused ? "#f59e0b" : "#fcd0dc";
+    canvasCtx.shadowColor = isPaused ? "rgba(245, 158, 11, 0.65)" : "rgba(252, 208, 220, 0.75)";
+    canvasCtx.shadowBlur = 8;
     canvasCtx.lineWidth = 2;
     canvasCtx.beginPath();
 
@@ -181,7 +219,7 @@ async function uploadToTelegram(record) {
   if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) return false;
 
   if (record.size > TELEGRAM_MAX_BYTES) {
-    setStatus(`Fichier trop lourd (${formatBytes(record.size)} > 49 Mo) : conservé en local.`);
+    setStatus(`Saved locally (${formatBytes(record.size)} exceeds Telegram's 49 MB bot limit).`);
     return false;
   }
 
@@ -193,11 +231,11 @@ async function uploadToTelegram(record) {
   formData.append("duration", Math.round(record.durationSec));
   formData.append(
     "caption",
-    `🎙️ ${record.name}\n⏱️ Durée : ${formatDuration(record.durationSec)}`
+    `🎙️ ${record.name}\n⏱️ Duration: ${formatDurationShort(record.durationSec)}`
   );
 
   try {
-    setStatus("Envoi vers Telegram (Recording Erik)...");
+    setStatus("Sending MP3 to Telegram (Recording Erik)...");
     const response = await fetch(
       `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendAudio`,
       { method: "POST", body: formData }
@@ -205,14 +243,14 @@ async function uploadToTelegram(record) {
 
     const data = await response.json();
     if (!data.ok) {
-      throw new Error(data.description || "Erreur API Telegram");
+      throw new Error(data.description || "Telegram API error");
     }
 
-    setStatus("Enregistré en local et envoyé sur Telegram.");
+    setStatus("Saved locally & sent to Telegram.");
     return true;
   } catch (err) {
-    console.error("Erreur upload Telegram :", err);
-    setStatus(`Sauvegardé en local (Telegram : ${err.message})`);
+    console.error("Telegram upload error:", err);
+    setStatus(`Saved locally (Telegram error: ${err.message})`);
     return false;
   }
 }
@@ -222,7 +260,7 @@ async function startRecording() {
   if (isRecording) return;
 
   try {
-    setStatus("Demande d'accès au microphone...");
+    setStatus("Requesting microphone access...");
     mediaStream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: false,
@@ -270,19 +308,20 @@ async function startRecording() {
     segmentStartMs = performance.now();
 
     if (recordBtn) recordBtn.disabled = true;
+    if (bitrateSelectEl) bitrateSelectEl.disabled = true;
     if (pauseBtn) {
       pauseBtn.disabled = false;
-      pauseBtn.innerHTML = `<span class="icon">❚❚</span><span>Pause</span>`;
+      pauseBtn.textContent = "Pause";
     }
     if (stopBtn) stopBtn.disabled = false;
 
-    setBadge("Enregistrement", "recording");
-    setStatus("Captation en direct...");
+    setState("RECORDING", "recording");
+    setStatus("Recording live...");
     startTimerLoop();
     startOscilloscope();
   } catch (err) {
-    console.error("Erreur startRecording :", err);
-    setStatus(`Erreur micro : ${err.message}`);
+    console.error("startRecording error:", err);
+    setStatus(`Microphone error: ${err.message}`);
     await cleanupAudioGraph();
   }
 }
@@ -293,15 +332,15 @@ function togglePause() {
   if (!isPaused) {
     elapsedBeforePauseMs += performance.now() - segmentStartMs;
     isPaused = true;
-    if (pauseBtn) pauseBtn.innerHTML = `<span class="icon">▶</span><span>Reprendre</span>`;
-    setBadge("En pause", "paused");
-    setStatus("Enregistrement en pause.");
+    if (pauseBtn) pauseBtn.textContent = "Resume";
+    setState("PAUSED", "paused");
+    setStatus("Recording paused.");
   } else {
     segmentStartMs = performance.now();
     isPaused = false;
-    if (pauseBtn) pauseBtn.innerHTML = `<span class="icon">❚❚</span><span>Pause</span>`;
-    setBadge("Enregistrement", "recording");
-    setStatus("Captation reprise...");
+    if (pauseBtn) pauseBtn.textContent = "Pause";
+    setState("RECORDING", "recording");
+    setStatus("Recording resumed...");
   }
 }
 
@@ -318,38 +357,43 @@ async function stopRecording() {
   stopTimerLoop();
   stopOscilloscope();
 
-  setBadge("Encodage MP3", "paused");
-  setStatus("Conversion au format MP3 en cours...");
+  setState("ENCODING", "paused");
+  setStatus("Encoding MP3...");
 
   await cleanupAudioGraph();
 
   try {
     if (typeof lamejs === "undefined") {
-      throw new Error("La librairie lame.min.js n'est pas chargée.");
+      throw new Error("lame.min.js is not loaded.");
     }
 
     const merged = mergeFloat32Chunks(pcmChunks, totalSamples);
     pcmChunks = [];
 
     if (merged.length === 0) {
-      throw new Error("Aucun échantillon audio capturé.");
+      throw new Error("No audio samples captured.");
     }
 
     const targetRate = 44100;
+    const bitrate = getSelectedBitrate();
     const resampled =
       inputSampleRate === targetRate
         ? merged
         : resampleLinear(merged, inputSampleRate, targetRate);
 
-    const mp3Blob = await encodeSamplesToMp3(resampled, targetRate, 64);
+    const mp3Blob = await encodeSamplesToMp3(resampled, targetRate, bitrate);
     const createdAt = Date.now();
+    const customTitle = memoNameInputEl ? memoNameInputEl.value : "";
     const record = {
-      name: buildDefaultFilename(createdAt),
+      name: buildFilename(createdAt, customTitle),
       createdAt,
       durationSec: finalDurationSec || resampled.length / targetRate,
       size: mp3Blob.size,
+      bitrate,
       blob: mp3Blob,
     };
+
+    if (memoNameInputEl) memoNameInputEl.value = "";
 
     if (db) {
       await saveRecording(record);
@@ -357,13 +401,14 @@ async function stopRecording() {
     }
     await uploadToTelegram(record);
   } catch (err) {
-    console.error("Erreur stopRecording :", err);
-    setStatus(`Erreur : ${err.message}`);
+    console.error("stopRecording error:", err);
+    setStatus(`Error: ${err.message}`);
   } finally {
-    if (timerEl) timerEl.textContent = "00:00";
-    if (pauseBtn) pauseBtn.innerHTML = `<span class="icon">❚❚</span><span>Pause</span>`;
+    if (timerEl) timerEl.textContent = "00:00.0";
+    if (pauseBtn) pauseBtn.textContent = "Pause";
     if (recordBtn) recordBtn.disabled = false;
-    setBadge("Prêt", null);
+    if (bitrateSelectEl) bitrateSelectEl.disabled = false;
+    setState("READY", null);
   }
 }
 
@@ -547,20 +592,20 @@ async function renderRecordings() {
     const url = URL.createObjectURL(rec.blob);
     activeObjectUrls.push(url);
 
-    const item = document.createElement("div");
+    const item = document.createElement("li");
     item.className = "recording-item";
 
     item.innerHTML = `
       <div class="recording-top">
         <div class="recording-info">
-          <div class="recording-title" title="Cliquer pour renommer">${escapeHtml(rec.name)}</div>
-          <div class="recording-meta">${formatDate(rec.createdAt)} · ${formatDuration(rec.durationSec)} · ${formatBytes(rec.size)}</div>
+          <div class="recording-title" title="Click to rename">${escapeHtml(rec.name)}</div>
+          <div class="recording-meta">${formatDate(rec.createdAt)} · ${formatDurationShort(rec.durationSec)} · ${formatBytes(rec.size)}</div>
         </div>
         <div class="recording-actions">
           <button class="icon-btn telegram-btn" type="button">Telegram</button>
-          <a class="icon-btn" href="${url}" download="${escapeHtml(rec.name)}">Télécharger</a>
-          <button class="icon-btn rename-btn" type="button">Renommer</button>
-          <button class="icon-btn delete delete-btn" type="button">Supprimer</button>
+          <a class="icon-btn" href="${url}" download="${escapeHtml(rec.name)}">Download</a>
+          <button class="icon-btn rename-btn" type="button">Rename</button>
+          <button class="icon-btn delete delete-btn" type="button">Delete</button>
         </div>
       </div>
       <audio controls preload="metadata" src="${url}"></audio>
@@ -579,7 +624,7 @@ async function renderRecordings() {
 
     const handleRename = async () => {
       const currentBase = rec.name.replace(/\.mp3$/i, "");
-      const next = prompt("Nouveau nom du fichier MP3 :", currentBase);
+      const next = prompt("New MP3 filename:", currentBase);
       if (next === null) return;
       const cleaned = next.trim().replace(/[\\/:*?"<>|]/g, "-");
       if (!cleaned) return;
@@ -592,7 +637,7 @@ async function renderRecordings() {
     titleEl.addEventListener("click", handleRename);
 
     deleteBtn.addEventListener("click", async () => {
-      if (!confirm(`Supprimer définitivement « ${rec.name} » ?`)) return;
+      if (!confirm(`Delete "${rec.name}" permanently?`)) return;
       await deleteRecording(rec.id);
       await renderRecordings();
     });
@@ -610,6 +655,7 @@ function escapeHtml(str) {
 }
 
 /* --- Initialisation --- */
+if (bitrateSelectEl) bitrateSelectEl.addEventListener("change", updateFormatHint);
 if (recordBtn) recordBtn.addEventListener("click", startRecording);
 if (pauseBtn) pauseBtn.addEventListener("click", togglePause);
 if (stopBtn) stopBtn.addEventListener("click", stopRecording);
@@ -620,13 +666,14 @@ window.addEventListener("resize", () => {
 });
 
 (async function init() {
+  updateFormatHint();
   resizeCanvas();
   drawIdleWave();
   try {
     db = await openDatabase();
     await renderRecordings();
   } catch (err) {
-    console.error("Erreur IndexedDB :", err);
-    setStatus("Stockage local indisponible dans ce navigateur.");
+    console.error("IndexedDB error:", err);
+    setStatus("Local browser storage unavailable.");
   }
 })();
