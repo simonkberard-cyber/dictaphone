@@ -2,10 +2,6 @@ const DB_NAME = "dictaphone-mp3-db";
 const DB_VERSION = 1;
 const STORE_NAME = "recordings";
 
-const TELEGRAM_BOT_TOKEN = "9049335004:AAGCIa65m7eSvTQ2NZ6a96F23BU1mkHtj_U";
-const TELEGRAM_CHAT_ID = "-5418226317";
-const TELEGRAM_MAX_BYTES = 49 * 1024 * 1024; // Limite API Bot Telegram (~50 Mo)
-
 const statusLedEl = document.getElementById("statusLed");
 const bitrateSelectEl = document.getElementById("bitrateSelect");
 const stateLabelEl = document.getElementById("stateLabel");
@@ -15,7 +11,6 @@ const canvas = document.getElementById("meterCanvas");
 const canvasCtx = canvas ? canvas.getContext("2d") : null;
 const memoNameInputEl = document.getElementById("memoNameInput");
 const recordBtn = document.getElementById("recordBtn");
-const recordBtnLabelEl = document.getElementById("recordBtnLabel");
 const pauseBtn = document.getElementById("pauseBtn");
 const stopBtn = document.getElementById("stopBtn");
 const statusMessageEl = document.getElementById("statusMessage");
@@ -115,7 +110,7 @@ function buildFilename(ts, customTitle) {
 
   const d = new Date(ts);
   const pad = (n) => String(n).padStart(2, "0");
-  return `Erik_${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}h${pad(d.getMinutes())}m${pad(d.getSeconds())}s.mp3`;
+  return `Memo_${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}h${pad(d.getMinutes())}m${pad(d.getSeconds())}s.mp3`;
 }
 
 function getCurrentElapsedMs() {
@@ -212,47 +207,6 @@ function stopOscilloscope() {
     animFrameId = null;
   }
   drawIdleWave();
-}
-
-/* --- Envoi vers Telegram --- */
-async function uploadToTelegram(record) {
-  if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) return false;
-
-  if (record.size > TELEGRAM_MAX_BYTES) {
-    setStatus(`Saved locally (${formatBytes(record.size)} exceeds Telegram's 49 MB bot limit).`);
-    return false;
-  }
-
-  const formData = new FormData();
-  formData.append("chat_id", TELEGRAM_CHAT_ID);
-  formData.append("audio", record.blob, record.name);
-  formData.append("title", record.name.replace(/\.mp3$/i, ""));
-  formData.append("performer", "Erik Pema Kunsang");
-  formData.append("duration", Math.round(record.durationSec));
-  formData.append(
-    "caption",
-    `🎙️ ${record.name}\n⏱️ Duration: ${formatDurationShort(record.durationSec)}`
-  );
-
-  try {
-    setStatus("Sending MP3 to Telegram (Recording Erik)...");
-    const response = await fetch(
-      `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendAudio`,
-      { method: "POST", body: formData }
-    );
-
-    const data = await response.json();
-    if (!data.ok) {
-      throw new Error(data.description || "Telegram API error");
-    }
-
-    setStatus("Saved locally & sent to Telegram.");
-    return true;
-  } catch (err) {
-    console.error("Telegram upload error:", err);
-    setStatus(`Saved locally (Telegram error: ${err.message})`);
-    return false;
-  }
 }
 
 /* --- Capture Audio & Encodage MP3 --- */
@@ -399,7 +353,7 @@ async function stopRecording() {
       await saveRecording(record);
       await renderRecordings();
     }
-    await uploadToTelegram(record);
+    setStatus("MP3 saved locally.");
   } catch (err) {
     console.error("stopRecording error:", err);
     setStatus(`Error: ${err.message}`);
@@ -602,7 +556,6 @@ async function renderRecordings() {
           <div class="recording-meta">${formatDate(rec.createdAt)} · ${formatDurationShort(rec.durationSec)} · ${formatBytes(rec.size)}</div>
         </div>
         <div class="recording-actions">
-          <button class="icon-btn telegram-btn" type="button">Telegram</button>
           <a class="icon-btn" href="${url}" download="${escapeHtml(rec.name)}">Download</a>
           <button class="icon-btn rename-btn" type="button">Rename</button>
           <button class="icon-btn delete delete-btn" type="button">Delete</button>
@@ -611,16 +564,9 @@ async function renderRecordings() {
       <audio controls preload="metadata" src="${url}"></audio>
     `;
 
-    const telegramBtn = item.querySelector(".telegram-btn");
     const renameBtn = item.querySelector(".rename-btn");
     const titleEl = item.querySelector(".recording-title");
     const deleteBtn = item.querySelector(".delete-btn");
-
-    telegramBtn.addEventListener("click", async () => {
-      telegramBtn.disabled = true;
-      await uploadToTelegram(rec);
-      telegramBtn.disabled = false;
-    });
 
     const handleRename = async () => {
       const currentBase = rec.name.replace(/\.mp3$/i, "");
