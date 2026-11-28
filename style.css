@@ -5,9 +5,9 @@
   --muted: #6f6f6a;
   --line: #d4d4ce;
   --line-strong: #111111;
-  --panel: #111111;
+  --panel: #0b0c0e;
   --panel-ink: #f4f4f1;
-  --panel-muted: #787872;
+  --panel-muted: #787c82;
   --red: #d92626;
   --red-dark: #b51d1d;
   --amber: #d98a16;
@@ -136,7 +136,7 @@ body {
 .display {
   background: var(--panel);
   color: var(--panel-ink);
-  padding: 18px 16px 14px;
+  padding: 18px 16px 16px;
 }
 
 .display-meta {
@@ -155,14 +155,15 @@ body {
   letter-spacing: 0.03em;
   font-variant-numeric: tabular-nums;
   line-height: 1.05;
-  margin: 8px 0 12px;
+  margin: 8px 0 14px;
 }
 
 .meter {
   width: 100%;
-  height: 44px;
+  height: 92px;
   display: block;
-  background: #181817;
+  background: #060709;
+  border: 1px solid #1e2229;
 }
 
 .title-row {

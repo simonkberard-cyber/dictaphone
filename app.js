@@ -36,8 +36,10 @@ let segmentStartMs = 0;
 let timerIntervalId = null;
 let animFrameId = null;
 
-const BAR_COUNT = 44;
-const barLevels = new Array(BAR_COUNT).fill(0.05);
+const WAVE_POINTS = 140;
+let smoothedEnergy = 0;
+let wavePhase = 0;
+const waveHistory = new Float32Array(WAVE_POINTS);
 const activeObjectUrls = new Set();
 
 function setStatus(text, isError = false) {
@@ -88,66 +90,167 @@ function defaultMemoStem() {
   return `memo_${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 }
 
-function drawMeter(activeLevel = 0) {
-  const { width, height } = meterCanvas;
-  meterCtx.clearRect(0, 0, width, height);
-
-  if (isRecording && !isPaused) {
-    barLevels.shift();
-    barLevels.push(Math.max(0.06, Math.min(1, activeLevel)));
-  } else if (!isRecording) {
-    for (let i = 0; i < barLevels.length; i += 1) {
-      barLevels[i] = Math.max(0.05, barLevels[i] * 0.84);
-    }
+function resizeVisualizerCanvas() {
+  const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
+  const rect = meterCanvas.getBoundingClientRect
+    ? meterCanvas.getBoundingClientRect()
+    : { width: 520, height: 92 };
+  const targetW = Math.max(300, Math.round((rect.width || 520) * dpr));
+  const targetH = Math.max(92, Math.round((rect.height || 92) * dpr));
+  if (meterCanvas.width !== targetW || meterCanvas.height !== targetH) {
+    meterCanvas.width = targetW;
+    meterCanvas.height = targetH;
   }
-
-  const gap = 3;
-  const barWidth = (width - gap * (BAR_COUNT + 1)) / BAR_COUNT;
-  for (let i = 0; i < BAR_COUNT; i += 1) {
-    const level = barLevels[i];
-    const barHeight = Math.max(2, Math.round(level * (height - 10)));
-    const x = Math.round(gap + i * (barWidth + gap));
-    const y = Math.round((height - barHeight) / 2);
-
-    if (isRecording && !isPaused && i >= BAR_COUNT - 4 && level > 0.75) {
-      meterCtx.fillStyle = "#d92626";
-    } else if (isRecording && !isPaused) {
-      meterCtx.fillStyle = "#f4f4f1";
-    } else if (isPaused) {
-      meterCtx.fillStyle = "#d98a16";
-    } else {
-      meterCtx.fillStyle = "#343432";
-    }
-
-    meterCtx.fillRect(x, y, Math.max(2, Math.floor(barWidth)), barHeight);
-  }
+  return dpr;
 }
 
-function startMeterLoop() {
-  if (!analyserNode) return;
-  const buffer = new Uint8Array(analyserNode.frequencyBinCount);
+function drawWaveVisualizer(timeData = null, freqData = null) {
+  const dpr = resizeVisualizerCanvas();
+  const width = meterCanvas.width;
+  const height = meterCanvas.height;
+  const midY = height / 2;
 
-  const tick = () => {
-    analyserNode.getByteTimeDomainData(buffer);
+  // WMP-style phosphor trail fade on dark scope screen
+  meterCtx.fillStyle = isRecording && !isPaused ? "rgba(6, 7, 9, 0.28)" : "rgba(6, 7, 9, 0.36)";
+  meterCtx.fillRect(0, 0, width, height);
+
+  // Subtle oscilloscope center reticle
+  meterCtx.strokeStyle = "rgba(255, 255, 255, 0.06)";
+  meterCtx.lineWidth = Math.max(1, dpr);
+  meterCtx.beginPath();
+  meterCtx.moveTo(0, midY);
+  meterCtx.lineTo(width, midY);
+  meterCtx.stroke();
+
+  // Compute live RMS energy & update waveform samples
+  let rms = 0;
+  if (timeData && isRecording && !isPaused) {
     let sumSq = 0;
-    for (let i = 0; i < buffer.length; i += 1) {
-      const sample = (buffer[i] - 128) / 128;
+    for (let i = 0; i < timeData.length; i += 1) {
+      const sample = (timeData[i] - 128) / 128;
       sumSq += sample * sample;
     }
-    const rms = Math.sqrt(sumSq / buffer.length);
-    drawMeter(rms * 3.6);
+    rms = Math.sqrt(sumSq / timeData.length);
+    smoothedEnergy = smoothedEnergy * 0.72 + Math.min(1, rms * 3.8) * 0.28;
+
+    const step = timeData.length / WAVE_POINTS;
+    for (let i = 0; i < WAVE_POINTS; i += 1) {
+      const raw = (timeData[Math.floor(i * step)] - 128) / 128;
+      // Blend live oscilloscope displacement with smooth harmonic motion
+      const env = Math.sin((i / (WAVE_POINTS - 1)) * Math.PI);
+      const target = raw * (1.5 + smoothedEnergy * 1.1) * (0.35 + 0.65 * env);
+      waveHistory[i] = waveHistory[i] * 0.38 + target * 0.62;
+    }
+  } else {
+    smoothedEnergy *= isPaused ? 0.92 : 0.88;
+    const idleAmp = isPaused ? 0.045 : 0.035;
+    for (let i = 0; i < WAVE_POINTS; i += 1) {
+      const xNorm = i / (WAVE_POINTS - 1);
+      const env = Math.sin(xNorm * Math.PI);
+      const calm = Math.sin(xNorm * Math.PI * 3 + wavePhase) * idleAmp * env;
+      waveHistory[i] = waveHistory[i] * 0.85 + calm * 0.15;
+    }
+  }
+
+  wavePhase += isRecording && !isPaused ? 0.11 + smoothedEnergy * 0.12 : isPaused ? 0.015 : 0.035;
+
+  // Background ambient spectrum wave (classic WMP layered ribbons)
+  const layers = isRecording && !isPaused
+    ? [
+        { ampScale: 0.42, phaseOffset: 1.7, freqMul: 2.2, color: "rgba(56, 189, 248, 0.22)", fill: "rgba(34, 211, 238, 0.08)", width: 1.4 * dpr },
+        { ampScale: 0.62, phaseOffset: 0.8, freqMul: 3.1, color: "rgba(52, 211, 153, 0.42)", fill: null, width: 1.6 * dpr },
+      ]
+    : isPaused
+      ? [{ ampScale: 0.5, phaseOffset: 0.8, freqMul: 2.0, color: "rgba(217, 138, 22, 0.35)", fill: null, width: 1.3 * dpr }]
+      : [{ ampScale: 0.55, phaseOffset: 1.2, freqMul: 2.0, color: "rgba(120, 140, 165, 0.24)", fill: null, width: 1.1 * dpr }];
+
+  for (const layer of layers) {
+    meterCtx.beginPath();
+    for (let i = 0; i < WAVE_POINTS; i += 1) {
+      const xNorm = i / (WAVE_POINTS - 1);
+      const x = xNorm * width;
+      const env = Math.sin(xNorm * Math.PI);
+      const freqBoost = freqData
+        ? (freqData[Math.min(freqData.length - 1, Math.floor(xNorm * 32))] / 255) * 0.28
+        : 0;
+      const synth =
+        Math.sin(xNorm * Math.PI * layer.freqMul + wavePhase + layer.phaseOffset) *
+        (0.08 + smoothedEnergy * 0.55 + freqBoost) *
+        env;
+      const y = midY + (waveHistory[i] * layer.ampScale + synth * 0.45) * (height * 0.44);
+      if (i === 0) meterCtx.moveTo(x, y);
+      else meterCtx.lineTo(x, y);
+    }
+    meterCtx.strokeStyle = layer.color;
+    meterCtx.lineWidth = layer.width;
+    meterCtx.stroke();
+
+    if (layer.fill) {
+      meterCtx.lineTo(width, midY);
+      meterCtx.lineTo(0, midY);
+      meterCtx.closePath();
+      meterCtx.fillStyle = layer.fill;
+      meterCtx.fill();
+    }
+  }
+
+  // Primary glowing WMP scope wave
+  let primaryStroke;
+  if (isRecording && !isPaused) {
+    const grad = meterCtx.createLinearGradient(0, 0, width, 0);
+    grad.addColorStop(0, "#38bdf8");
+    grad.addColorStop(0.5, "#5eead4");
+    grad.addColorStop(1, "#60a5fa");
+    primaryStroke = grad;
+  } else if (isPaused) {
+    primaryStroke = "#d98a16";
+  } else {
+    primaryStroke = "rgba(210, 220, 230, 0.48)";
+  }
+
+  meterCtx.save();
+  if (isRecording && !isPaused) {
+    meterCtx.shadowColor = "rgba(56, 189, 248, 0.75)";
+    meterCtx.shadowBlur = 10 * dpr;
+  }
+  meterCtx.beginPath();
+  for (let i = 0; i < WAVE_POINTS; i += 1) {
+    const xNorm = i / (WAVE_POINTS - 1);
+    const x = xNorm * width;
+    const y = midY + waveHistory[i] * (height * 0.44);
+    if (i === 0) meterCtx.moveTo(x, y);
+    else meterCtx.lineTo(x, y);
+  }
+  meterCtx.strokeStyle = primaryStroke;
+  meterCtx.lineWidth = (isRecording && !isPaused ? 2.2 : 1.4) * dpr;
+  meterCtx.stroke();
+  meterCtx.restore();
+}
+
+function startVisualizerLoop() {
+  stopVisualizerLoop();
+  const timeData = analyserNode ? new Uint8Array(analyserNode.fftSize) : null;
+  const freqData = analyserNode ? new Uint8Array(analyserNode.frequencyBinCount) : null;
+
+  const tick = () => {
+    if (analyserNode && isRecording && !isPaused) {
+      analyserNode.getByteTimeDomainData(timeData);
+      analyserNode.getByteFrequencyData(freqData);
+      drawWaveVisualizer(timeData, freqData);
+    } else {
+      drawWaveVisualizer(null, null);
+    }
     animFrameId = requestAnimationFrame(tick);
   };
 
   animFrameId = requestAnimationFrame(tick);
 }
 
-function stopMeterLoop() {
+function stopVisualizerLoop() {
   if (animFrameId) {
     cancelAnimationFrame(animFrameId);
     animFrameId = null;
   }
-  drawMeter(0);
 }
 
 function updateControlsUI(mode) {
@@ -156,30 +259,30 @@ function updateControlsUI(mode) {
     statusLed.classList.add("recording");
     stateLabel.textContent = "REC";
     recordBtn.disabled = true;
-    recordBtnLabel.textContent = "Enregistrement";
+    recordBtnLabel.textContent = "Recording";
     pauseBtn.disabled = false;
     pauseBtn.textContent = "Pause";
     stopBtn.disabled = false;
     bitrateSelect.disabled = true;
   } else if (mode === "paused") {
     statusLed.classList.add("paused");
-    stateLabel.textContent = "PAUSE";
+    stateLabel.textContent = "PAUSED";
     recordBtn.disabled = true;
     pauseBtn.disabled = false;
-    pauseBtn.textContent = "Reprendre";
+    pauseBtn.textContent = "Resume";
     stopBtn.disabled = false;
     bitrateSelect.disabled = true;
   } else if (mode === "encoding") {
     statusLed.classList.add("encoding");
-    stateLabel.textContent = "ENCODAGE";
+    stateLabel.textContent = "ENCODING";
     recordBtn.disabled = true;
     pauseBtn.disabled = true;
     stopBtn.disabled = true;
     bitrateSelect.disabled = true;
   } else {
-    stateLabel.textContent = "PRÊT";
+    stateLabel.textContent = "READY";
     recordBtn.disabled = false;
-    recordBtnLabel.textContent = "Enregistrer";
+    recordBtnLabel.textContent = "Record";
     pauseBtn.disabled = true;
     pauseBtn.textContent = "Pause";
     stopBtn.disabled = true;
@@ -214,7 +317,6 @@ function resetTimer() {
 }
 
 function cleanupAudioGraph() {
-  stopMeterLoop();
   if (processorNode) {
     processorNode.onaudioprocess = null;
     processorNode.disconnect();
@@ -286,7 +388,7 @@ function floatToInt16(floatSamples) {
 function encodeSamplesToMp3(floatSamples, inputRate, bitrateKbps, onProgress) {
   return new Promise((resolve, reject) => {
     if (!window.lamejs || !window.lamejs.Mp3Encoder) {
-      reject(new Error("Encodeur MP3 introuvable (lame.min.js)."));
+      reject(new Error("MP3 encoder not found (lame.min.js)."));
       return;
     }
 
@@ -397,7 +499,7 @@ async function dbDelete(id) {
 
 async function startRecording() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    setStatus("Micro non supporté (HTTPS requis en ligne).", true);
+    setStatus("Microphone not supported (HTTPS required online).", true);
     return;
   }
 
@@ -411,7 +513,7 @@ async function startRecording() {
       },
     });
   } catch (err) {
-    setStatus(`Accès micro refusé : ${err.message}`, true);
+    setStatus(`Microphone access denied: ${err.message}`, true);
     return;
   }
 
@@ -425,7 +527,8 @@ async function startRecording() {
 
     sourceNode = audioContext.createMediaStreamSource(mediaStream);
     analyserNode = audioContext.createAnalyser();
-    analyserNode.fftSize = 512;
+    analyserNode.fftSize = 1024;
+    analyserNode.smoothingTimeConstant = 0.78;
 
     processorNode = audioContext.createScriptProcessor(4096, 1, 1);
     muteGainNode = audioContext.createGain();
@@ -447,12 +550,12 @@ async function startRecording() {
     isRecording = true;
     isPaused = false;
     startTimer();
-    startMeterLoop();
+    startVisualizerLoop();
     updateControlsUI("recording");
-    setStatus("Enregistrement en cours...");
+    setStatus("Recording...");
   } catch (err) {
     cleanupAudioGraph();
-    setStatus(`Impossible de démarrer l'audio : ${err.message}`, true);
+    setStatus(`Could not start audio: ${err.message}`, true);
   }
 }
 
@@ -462,12 +565,12 @@ function togglePause() {
     isPaused = true;
     pauseTimer();
     updateControlsUI("paused");
-    setStatus("Enregistrement en pause.");
+    setStatus("Recording paused.");
   } else {
     isPaused = false;
     startTimer();
     updateControlsUI("recording");
-    setStatus("Reprise de l'enregistrement...");
+    setStatus("Recording resumed...");
   }
 }
 
@@ -488,17 +591,17 @@ async function stopAndEncode() {
   if (merged.length === 0) {
     resetTimer();
     updateControlsUI("idle");
-    setStatus("Aucun signal audio capturé.", true);
+    setStatus("No audio captured.", true);
     return;
   }
 
   const bitrate = Number(bitrateSelect.value) || 192;
   updateControlsUI("encoding");
-  setStatus("Encodage MP3... 0%");
+  setStatus("Encoding MP3... 0%");
 
   try {
     const { blob, duration } = await encodeSamplesToMp3(merged, sampleRate, bitrate, (pct) => {
-      setStatus(`Encodage MP3... ${pct}%`);
+      setStatus(`Encoding MP3... ${pct}%`);
     });
 
     const rawTitle = memoNameInput.value.trim();
@@ -518,10 +621,10 @@ async function stopAndEncode() {
 
     await dbPut(record);
     memoNameInput.value = "";
-    setStatus(`MP3 enregistré : ${filename}`);
+    setStatus(`Saved MP3: ${filename}`);
     await loadRecordings();
   } catch (err) {
-    setStatus(`Erreur d'encodage : ${err.message}`, true);
+    setStatus(`Encoding error: ${err.message}`, true);
   } finally {
     resetTimer();
     updateControlsUI("idle");
@@ -529,21 +632,21 @@ async function stopAndEncode() {
 }
 
 async function renameRecording(rec) {
-  const nextTitle = window.prompt("Nouveau nom du mémo :", rec.title);
+  const nextTitle = window.prompt("Rename memo:", rec.title);
   if (nextTitle === null || !nextTitle.trim()) return;
 
   const trimmed = nextTitle.trim();
   rec.title = trimmed;
   rec.filename = sanitizeFilename(trimmed);
   await dbPut(rec);
-  setStatus(`Renommé : ${rec.filename}`);
+  setStatus(`Renamed: ${rec.filename}`);
   await loadRecordings();
 }
 
 async function deleteRecording(rec) {
-  if (!window.confirm(`Supprimer « ${rec.filename} » ?`)) return;
+  if (!window.confirm(`Delete "${rec.filename}"?`)) return;
   await dbDelete(rec.id);
-  setStatus(`Supprimé : ${rec.filename}`);
+  setStatus(`Deleted: ${rec.filename}`);
   await loadRecordings();
 }
 
@@ -582,7 +685,7 @@ function renderRecordings(recordings) {
     const renameBtn = document.createElement("button");
     renameBtn.type = "button";
     renameBtn.className = "icon-btn";
-    renameBtn.textContent = "Renommer";
+    renameBtn.textContent = "Rename";
     renameBtn.addEventListener("click", () => renameRecording(rec));
 
     const objectUrl = URL.createObjectURL(rec.blob);
@@ -597,7 +700,7 @@ function renderRecordings(recordings) {
     const deleteBtn = document.createElement("button");
     deleteBtn.type = "button";
     deleteBtn.className = "icon-btn danger";
-    deleteBtn.textContent = "Suppr";
+    deleteBtn.textContent = "Delete";
     deleteBtn.addEventListener("click", () => deleteRecording(rec));
 
     actions.appendChild(renameBtn);
@@ -623,7 +726,7 @@ async function loadRecordings() {
     const recordings = await dbGetAll();
     renderRecordings(recordings);
   } catch (err) {
-    setStatus(`Stockage local indisponible : ${err.message}`, true);
+    setStatus(`Local storage unavailable: ${err.message}`, true);
   }
 }
 
@@ -633,5 +736,5 @@ pauseBtn.addEventListener("click", togglePause);
 stopBtn.addEventListener("click", stopAndEncode);
 
 updateFormatHint();
-drawMeter(0);
+startVisualizerLoop();
 loadRecordings();
