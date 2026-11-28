@@ -4,7 +4,7 @@ const STORE_NAME = "recordings";
 
 const TELEGRAM_BOT_TOKEN = "9049335004:AAGCIa65m7eSvTQ2NZ6a96F23BU1mkHtj_U";
 const TELEGRAM_CHAT_ID = "-5418226317";
-const TELEGRAM_MAX_BYTES = 49 * 1024 * 1024; // Limite API Bot Telegram (~50 Mo)
+const TELEGRAM_MAX_BYTES = 49 * 1024 * 1024;
 
 const recordBtn = document.getElementById("recordBtn");
 const pauseBtn = document.getElementById("pauseBtn");
@@ -16,7 +16,7 @@ const recordingsListEl = document.getElementById("recordingsList");
 const countBadgeEl = document.getElementById("countBadge");
 const emptyStateEl = document.getElementById("emptyState");
 const canvas = document.getElementById("oscilloscope");
-const canvasCtx = canvas.getContext("2d");
+const canvasCtx = canvas ? canvas.getContext("2d") : null;
 
 let db = null;
 let mediaStream = null;
@@ -39,10 +39,11 @@ let animFrameId = null;
 let activeObjectUrls = [];
 
 function setStatus(text) {
-  statusMsgEl.textContent = text;
+  if (statusMsgEl) statusMsgEl.textContent = text;
 }
 
 function setBadge(label, mode) {
+  if (!stateBadgeEl) return;
   stateBadgeEl.textContent = label;
   stateBadgeEl.classList.remove("recording", "paused");
   if (mode) stateBadgeEl.classList.add(mode);
@@ -90,7 +91,7 @@ function getCurrentElapsedMs() {
 function startTimerLoop() {
   stopTimerLoop();
   timerInterval = setInterval(() => {
-    timerEl.textContent = formatDuration(getCurrentElapsedMs() / 1000);
+    if (timerEl) timerEl.textContent = formatDuration(getCurrentElapsedMs() / 1000);
   }, 150);
 }
 
@@ -101,8 +102,9 @@ function stopTimerLoop() {
   }
 }
 
-/* --- Oscilloscope Style WMP --- */
+/* --- Oscilloscope --- */
 function resizeCanvas() {
+  if (!canvas || !canvasCtx) return;
   const dpr = window.devicePixelRatio || 1;
   const rect = canvas.getBoundingClientRect();
   if (rect.width === 0 || rect.height === 0) return;
@@ -112,6 +114,7 @@ function resizeCanvas() {
 }
 
 function drawIdleWave() {
+  if (!canvas || !canvasCtx) return;
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
   canvasCtx.clearRect(0, 0, width, height);
@@ -126,6 +129,7 @@ function drawIdleWave() {
 }
 
 function startOscilloscope() {
+  if (!canvas || !canvasCtx || !analyserNode) return;
   stopOscilloscope();
   const bufferLength = analyserNode.fftSize;
   const dataArray = new Uint8Array(bufferLength);
@@ -151,11 +155,8 @@ function startOscilloscope() {
     for (let i = 0; i < bufferLength; i++) {
       const v = dataArray[i] / 128.0;
       const y = (v * height) / 2;
-      if (i === 0) {
-        canvasCtx.moveTo(x, y);
-      } else {
-        canvasCtx.lineTo(x, y);
-      }
+      if (i === 0) canvasCtx.moveTo(x, y);
+      else canvasCtx.lineTo(x, y);
       x += sliceWidth;
     }
 
@@ -199,10 +200,7 @@ async function uploadToTelegram(record) {
     setStatus("Envoi vers Telegram (Recording Erik)...");
     const response = await fetch(
       `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendAudio`,
-      {
-        method: "POST",
-        body: formData,
-      }
+      { method: "POST", body: formData }
     );
 
     const data = await response.json();
@@ -214,7 +212,7 @@ async function uploadToTelegram(record) {
     return true;
   } catch (err) {
     console.error("Erreur upload Telegram :", err);
-    setStatus("Sauvegardé en local (échec de l'envoi Telegram).");
+    setStatus(`Sauvegardé en local (Telegram : ${err.message})`);
     return false;
   }
 }
@@ -271,19 +269,21 @@ async function startRecording() {
     elapsedBeforePauseMs = 0;
     segmentStartMs = performance.now();
 
-    recordBtn.disabled = true;
-    pauseBtn.disabled = false;
-    stopBtn.disabled = false;
-    pauseBtn.innerHTML = `<span class="icon">❚❚</span><span>Pause</span>`;
+    if (recordBtn) recordBtn.disabled = true;
+    if (pauseBtn) {
+      pauseBtn.disabled = false;
+      pauseBtn.innerHTML = `<span class="icon">❚❚</span><span>Pause</span>`;
+    }
+    if (stopBtn) stopBtn.disabled = false;
 
     setBadge("Enregistrement", "recording");
     setStatus("Captation en direct...");
     startTimerLoop();
     startOscilloscope();
   } catch (err) {
-    console.error(err);
-    setStatus("Impossible d'accéder au microphone. Vérifiez les permissions du navigateur.");
-    cleanupAudioGraph();
+    console.error("Erreur startRecording :", err);
+    setStatus(`Erreur micro : ${err.message}`);
+    await cleanupAudioGraph();
   }
 }
 
@@ -293,13 +293,13 @@ function togglePause() {
   if (!isPaused) {
     elapsedBeforePauseMs += performance.now() - segmentStartMs;
     isPaused = true;
-    pauseBtn.innerHTML = `<span class="icon">▶</span><span>Reprendre</span>`;
+    if (pauseBtn) pauseBtn.innerHTML = `<span class="icon">▶</span><span>Reprendre</span>`;
     setBadge("En pause", "paused");
     setStatus("Enregistrement en pause.");
   } else {
     segmentStartMs = performance.now();
     isPaused = false;
-    pauseBtn.innerHTML = `<span class="icon">❚❚</span><span>Pause</span>`;
+    if (pauseBtn) pauseBtn.innerHTML = `<span class="icon">❚❚</span><span>Pause</span>`;
     setBadge("Enregistrement", "recording");
     setStatus("Captation reprise...");
   }
@@ -312,9 +312,9 @@ async function stopRecording() {
   isRecording = false;
   isPaused = false;
 
-  recordBtn.disabled = true;
-  pauseBtn.disabled = true;
-  stopBtn.disabled = true;
+  if (recordBtn) recordBtn.disabled = true;
+  if (pauseBtn) pauseBtn.disabled = true;
+  if (stopBtn) stopBtn.disabled = true;
   stopTimerLoop();
   stopOscilloscope();
 
@@ -324,6 +324,10 @@ async function stopRecording() {
   await cleanupAudioGraph();
 
   try {
+    if (typeof lamejs === "undefined") {
+      throw new Error("La librairie lame.min.js n'est pas chargée.");
+    }
+
     const merged = mergeFloat32Chunks(pcmChunks, totalSamples);
     pcmChunks = [];
 
@@ -347,16 +351,18 @@ async function stopRecording() {
       blob: mp3Blob,
     };
 
-    await saveRecording(record);
-    await renderRecordings();
+    if (db) {
+      await saveRecording(record);
+      await renderRecordings();
+    }
     await uploadToTelegram(record);
   } catch (err) {
-    console.error(err);
-    setStatus("Erreur lors de l'encodage MP3.");
+    console.error("Erreur stopRecording :", err);
+    setStatus(`Erreur : ${err.message}`);
   } finally {
-    timerEl.textContent = "00:00";
-    pauseBtn.innerHTML = `<span class="icon">❚❚</span><span>Pause</span>`;
-    recordBtn.disabled = false;
+    if (timerEl) timerEl.textContent = "00:00";
+    if (pauseBtn) pauseBtn.innerHTML = `<span class="icon">❚❚</span><span>Pause</span>`;
+    if (recordBtn) recordBtn.disabled = false;
     setBadge("Prêt", null);
   }
 }
@@ -522,19 +528,20 @@ function deleteRecording(id) {
 
 /* --- Rendu de la Liste --- */
 async function renderRecordings() {
+  if (!recordingsListEl) return;
   activeObjectUrls.forEach((url) => URL.revokeObjectURL(url));
   activeObjectUrls = [];
 
   const recordings = await getAllRecordings();
-  countBadgeEl.textContent = recordings.length;
+  if (countBadgeEl) countBadgeEl.textContent = recordings.length;
   recordingsListEl.innerHTML = "";
 
   if (recordings.length === 0) {
-    emptyStateEl.hidden = false;
+    if (emptyStateEl) emptyStateEl.hidden = false;
     return;
   }
 
-  emptyStateEl.hidden = true;
+  if (emptyStateEl) emptyStateEl.hidden = true;
 
   for (const rec of recordings) {
     const url = URL.createObjectURL(rec.blob);
@@ -603,9 +610,10 @@ function escapeHtml(str) {
 }
 
 /* --- Initialisation --- */
-recordBtn.addEventListener("click", startRecording);
-pauseBtn.addEventListener("click", togglePause);
-stopBtn.addEventListener("click", stopRecording);
+if (recordBtn) recordBtn.addEventListener("click", startRecording);
+if (pauseBtn) pauseBtn.addEventListener("click", togglePause);
+if (stopBtn) stopBtn.addEventListener("click", stopRecording);
+
 window.addEventListener("resize", () => {
   resizeCanvas();
   if (!isRecording) drawIdleWave();
@@ -618,7 +626,7 @@ window.addEventListener("resize", () => {
     db = await openDatabase();
     await renderRecordings();
   } catch (err) {
-    console.error(err);
+    console.error("Erreur IndexedDB :", err);
     setStatus("Stockage local indisponible dans ce navigateur.");
   }
 })();
